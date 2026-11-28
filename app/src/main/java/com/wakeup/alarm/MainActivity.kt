@@ -252,18 +252,6 @@ class MainActivity : Activity() {
             AlarmScheduler.scheduleTest(this, 10_000)
             Toast.makeText(this, "The test alarm will ring in 10 seconds.", Toast.LENGTH_SHORT).show()
         })
-        body.addView(styledButton("Test the vibration (5 seconds)", Color.TRANSPARENT, paleGold, paleGold) {
-            val switched = DndGuard.begin(this)
-            val h = Handler(Looper.getMainLooper())
-            h.postDelayed({ Haptics.startZigzag(this) }, if (switched) 900L else 0L)
-            h.postDelayed({
-                Haptics.stop(this)
-                DndGuard.endIfIdle(this)
-            }, 6000)
-        })
-        body.addView(styledButton("Vibration report and lab", Color.TRANSPARENT, paleGold, paleGold) {
-            showVibrationReport()
-        })
         body.addView(styledButton("Test the wake-up check", Color.TRANSPARENT, paleGold, paleGold) {
             AlarmScheduler.scheduleTestWithCheck(this, 10_000)
             Toast.makeText(
@@ -308,6 +296,35 @@ class MainActivity : Activity() {
         }
         remRow.addView(reminderSwitch)
         remCard.addView(remRow)
+
+        // The chime: the reminder alert that works without vibration.
+        val chimeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        val chimeInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, wrapContent, 1f)
+        }
+        chimeInfo.addView(TextView(this).apply {
+            text = "Chime"
+            textSize = 16f
+            setTextColor(brown)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        chimeInfo.addView(TextView(this).apply {
+            text = "A short sound with each reminder, also in silent mode"
+            textSize = 12f
+            setTextColor(softBrown)
+        })
+        chimeRow.addView(chimeInfo)
+        val chimeSwitch = Switch(this)
+        styleSwitch(chimeSwitch)
+        chimeSwitch.isChecked = ReminderScheduler.chimeOn(this)
+        chimeSwitch.setOnCheckedChangeListener { _, on -> ReminderScheduler.setChime(this, on) }
+        chimeRow.addView(chimeSwitch)
+        remCard.addView(chimeRow)
         remCard.addView(styledButton("Change times", Color.TRANSPARENT, brown, brown) {
             showReminderSettings()
         })

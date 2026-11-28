@@ -31,6 +31,7 @@ object ReminderScheduler {
     private const val KEY_START = "start_min"
     private const val KEY_END = "end_min"
     private const val KEY_EVERY = "every_min_v2"
+    private const val KEY_CHIME = "chime_on"
     private const val KEY_LAST_TYPE = "last_type"
     private const val CHANNEL = "akhirah_reminders"
     private const val REQUEST_FIRE = 4242
@@ -46,6 +47,13 @@ object ReminderScheduler {
             endMin = p.getInt(KEY_END, 0),            // 12:00 AM
             everyMin = p.getInt(KEY_EVERY, 30)        // every 30 minutes: one Istigfar and one Durud per hour
         )
+    }
+
+    /** The short chime that comes with every reminder (on by default). */
+    fun chimeOn(c: Context): Boolean = prefs(c).getBoolean(KEY_CHIME, true)
+
+    fun setChime(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean(KEY_CHIME, on).apply()
     }
 
     fun setOn(c: Context, on: Boolean) {
@@ -145,6 +153,14 @@ object ReminderScheduler {
             val h = Handler(Looper.getMainLooper())
             h.postDelayed({ Haptics.burst(c) }, 900)
             h.postDelayed({ DndGuard.endIfIdle(c) }, 7000)
+        }
+        // The chime is the alert that works without vibration, also in silent mode.
+        if (chimeOn(c)) {
+            if (switched) {
+                Handler(Looper.getMainLooper()).postDelayed({ Chime.play(c) }, 600)
+            } else {
+                Chime.play(c)
+            }
         }
         if (ReminderActivity.showing) return
         val intent = Intent(c, ReminderActivity::class.java)

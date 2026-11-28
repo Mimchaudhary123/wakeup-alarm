@@ -37,6 +37,42 @@ class AlarmService : Service() {
     private var vibrator: Vibrator? = null
 
     // Backup watchdog: re-checks the alarm volume 5 times per second.
+    // If the ALARM volume is muted or zero and cannot be raised, the alarm plays on the MEDIA volume.
+    private var useMedia = false
+
+    private fun soundAttributes(): AudioAttributes =
+        if (useMedia) {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+        } else {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        }
+
+    /** False when the alarm volume is muted or zero, so the alarm would play without being heard. */
+    private fun alarmStreamAudible(): Boolean =
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            !am.isStreamMute(AudioManager.STREAM_ALARM) && am.getStreamVolume(AudioManager.STREAM_ALARM) > 0
+        } catch (e: Exception) {
+            true
+        }
+
+    private fun volumeText(): String =
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            "alarm volume " + am.getStreamVolume(AudioManager.STREAM_ALARM) + " of " +
+                am.getStreamMaxVolume(AudioManager.STREAM_ALARM) +
+                (if (am.isStreamMute(AudioManager.STREAM_ALARM)) " MUTED" else "") +
+                (if (useMedia) ", using the media volume" else "")
+        } catch (e: Exception) {
+            "volume unknown"
+        }
+
     private var watchTicks = 0
     private var soundRetryLogged = false
 
@@ -99,6 +135,7 @@ class AlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         isRinging = true
+        useMedia = false
         soundRetryLogged = false
         AppLog.add(this, "alarm service started")
         if (DndGuard.begin(this)) {
@@ -170,16 +207,17 @@ class AlarmService : Service() {
 
     private fun startSound() {
         if (player != null) return
+        if (!useMedia && !alarmStreamAudible()) {
+            useMedia = true
+            AppLog.add(this, "the alarm volume is muted or zero and could not be raised: using the media volume")
+        }
         try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             val speaker = builtInSpeaker()
             player = MediaPlayer().apply {
                 setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
+                    soundAttributes()
                 )
                 setDataSource(this@AlarmService, uri)
                 // Always the phone's own speaker, never Bluetooth earbuds lying somewhere unheard.
@@ -193,7 +231,7 @@ class AlarmService : Service() {
             AppLog.add(
                 this,
                 "sound playing (alarm tone), phone speaker forced: " + (speaker != null) +
-                    ", outputs: " + outputsText()
+                    ", outputs: " + outputsText() + ", " + volumeText()
             )
         } catch (e: Exception) {
             AppLog.add(this, "alarm tone failed (" + e.javaClass.simpleName + "), using a backup sound")
@@ -234,6 +272,23 @@ class AlarmService : Service() {
     /** Every 2 seconds: if the sound stopped for any reason, start it again. */
     private fun ensureSound() {
         try {
+            if (!useMedia && !alarmStreamAudible()) {
+                useMedia = true
+                AppLog.add(this, "the alarm volume is muted or zero: switching the alarm to the media volume")
+                try {
+                    player?.release()
+                } catch (e: Exception) {
+                }
+                player = null
+                try {
+                    enhancer?.release()
+                } catch (e: Exception) {
+                }
+                enhancer = null
+                enhancerOn = false
+                startSound()
+                return
+            }
             val p = player
             if (p != null && p.isPlaying) return
             if (!soundRetryLogged) {
@@ -276,10 +331,7 @@ class AlarmService : Service() {
             val speaker = builtInSpeaker()
             player = MediaPlayer().apply {
                 setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
+                    soundAttributes()
                 )
                 setDataSource(path)
                 if (speaker != null) setPreferredDevice(speaker)
@@ -324,25 +376,38 @@ class AlarmService : Service() {
     }
 
     private fun enforceVolume() {
+        val am = try {
+            getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        } catch (e: Exception) {
+            return
+        }
+        val quiet = SystemClock.elapsedRealtime() < quietUntil
         try {
-            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (am.isStreamMute(AudioManager.STREAM_ALARM)) {
                 am.adjustStreamVolume(AudioManager.STREAM_ALARM, AudioManager.ADJUST_UNMUTE, 0)
             }
+        } catch (e: Exception) {
+        }
+        try {
             val max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             // During the one-time quiet period the target is 50%, otherwise max (plus the boost).
-            val quiet = SystemClock.elapsedRealtime() < quietUntil
-            val target = if (quiet) {
-                maxOf(1, Math.round(max * QUIET_FRACTION))
-            } else {
-                max
-            }
-            setBoost(!quiet)
+            val target = if (quiet) maxOf(1, Math.round(max * QUIET_FRACTION)) else max
             // Only write when it actually differs, so we never trigger our own observer in a loop.
             if (am.getStreamVolume(AudioManager.STREAM_ALARM) != target) {
                 am.setStreamVolume(AudioManager.STREAM_ALARM, target, 0)
             }
         } catch (e: Exception) {
+        }
+        setBoost(!quiet)
+        if (useMedia) {
+            try {
+                val maxM = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val targetM = if (quiet) maxOf(1, Math.round(maxM * QUIET_FRACTION)) else maxM
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != targetM) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetM, 0)
+                }
+            } catch (e: Exception) {
+            }
         }
     }
 
@@ -395,7 +460,7 @@ class AlarmService : Service() {
         @Volatile
         var isRinging: Boolean = false
 
-        private const val QUIET_MILLIS = 30_000L
+        private const val QUIET_MILLIS = 50_000L
         private const val QUIET_FRACTION = 0.5f
 
         /**
@@ -411,7 +476,7 @@ class AlarmService : Service() {
         private var quietUsed = false
 
         /**
-         * Starts the 30 second quiet period (volume 50%). It works ONLY ONCE per alarm:
+         * Starts the 50 second quiet period (volume 50%). It works ONLY ONCE per alarm:
          * later calls do nothing. After 30 seconds the watchdog puts the volume back to max.
          */
         fun startQuietPeriod() {
