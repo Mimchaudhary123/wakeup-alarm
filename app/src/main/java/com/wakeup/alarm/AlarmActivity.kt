@@ -342,6 +342,7 @@ class AlarmActivity : Activity() {
         // Mark the alarm as stopped right away, so nothing reopens the alarm screen
         // while the service is still shutting down.
         AlarmService.isRinging = false
+        AppLog.add(this, "alarm stopped: the task was finished")
         stopService(Intent(this, AlarmService::class.java))
         leaveLockTask()
         // About 10 minutes from now a short wake-up check will open.

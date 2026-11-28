@@ -45,8 +45,8 @@ import kotlin.math.abs
  *
  * The front camera looks at you for at least 1 minute. You see yourself inside an oval, and the rest
  * of the screen is bright white (it works like a flashlight, so it also works in a dark room). A list of steps is given one after the
- * other (look at the camera, blink, turn the head to both sides, up and down, tilt to both
- * shoulders, smile, stare). A step only counts when the camera REALLY sees it (ML Kit face
+ * other (look at the camera, blink, turn the head to both sides, tilt to both
+ * shoulders, close the eyes, smile, stare). A step only counts when the camera REALLY sees it (ML Kit face
  * detection gives the head angles, the eye-open and the smile values).
  *
  *  - Face out of view for more than 4 seconds: everything starts again.
@@ -112,7 +112,6 @@ class FaceCheck(
     private var blinkCount = 0
     private var eyesClosedSeen = false
     private var yawSign = 0
-    private var pitchSign = 0
     private var rollSign = 0
     private var nx = 0f
     private var ny = 0f
@@ -149,8 +148,7 @@ class FaceCheck(
     private fun blink(n: Int) = Step(K_BLINK, "Blink $n times", "Close your eyes, then open them", n)
     private fun yaw1() = Step(K_YAW1, "Turn your head to one side", "Left or right. You choose.")
     private fun yaw2() = Step(K_YAW2, "Now turn to the other side", "Turn it all the way")
-    private fun pitch1() = Step(K_PITCH1, "Move your head up or down", "You choose. Then wait a moment.")
-    private fun pitch2() = Step(K_PITCH2, "Now go the opposite way", "Went up? Go down. Went down? Go up.")
+    private fun closeEyes() = Step(K_CLOSE, "Close your eyes", "Keep them closed for 2 seconds")
     private fun roll1() = Step(K_ROLL1, "Bend your head to one shoulder", "Your ear goes near your shoulder")
     private fun roll2() = Step(K_ROLL2, "Now the other shoulder", "Your ear goes near the other shoulder")
     private fun smile() = Step(K_SMILE, "Smile big", "Show your teeth")
@@ -162,7 +160,7 @@ class FaceCheck(
         val groups = ArrayList<List<Step>>()
         groups.add(listOf(blink(3)))
         groups.add(listOf(yaw1(), yaw2()))
-        groups.add(listOf(pitch1(), pitch2()))
+        groups.add(listOf(closeEyes()))
         groups.add(listOf(smile()))
         groups.add(listOf(roll1(), roll2()))
         groups.add(listOf(stare()))
@@ -176,7 +174,7 @@ class FaceCheck(
         listOf(
             listOf(blink(2)),
             listOf(yaw1(), yaw2()),
-            listOf(pitch1(), pitch2()),
+            listOf(closeEyes()),
             listOf(smile()),
             listOf(stare())
         ).random()
@@ -236,7 +234,7 @@ class FaceCheck(
         val eyes = f.eyes
         when (s.kind) {
             K_LOOK -> {
-                val straight = abs(f.ey) < 18f && abs(f.ex) < 18f
+                val straight = abs(f.ey) < 25f && abs(f.ex) < 30f
                 if (!straight) {
                     samples = 0; sumX = 0f; sumY = 0f; sumZ = 0f
                 } else {
@@ -260,13 +258,12 @@ class FaceCheck(
             }
             K_YAW1 -> if (held(abs(dy) >= 22f, 300, now)) { yawSign = sign(dy); return true }
             K_YAW2 -> if (held(abs(dy) >= 22f && sign(dy) == -yawSign, 300, now)) return true
-            K_PITCH1 -> if (held(abs(dx) >= 14f, 300, now)) { pitchSign = sign(dx); return true }
-            K_PITCH2 -> if (held(abs(dx) >= 14f && sign(dx) == -pitchSign, 300, now)) return true
+            K_CLOSE -> if (held(eyes != null && eyes < 0.3f, 1500, now)) return true
             K_ROLL1 -> if (held(abs(dz) >= 15f, 300, now)) { rollSign = sign(dz); return true }
             K_ROLL2 -> if (held(abs(dz) >= 15f && sign(dz) == -rollSign, 300, now)) return true
             K_SMILE -> if (held((f.smile ?: 0f) >= 0.7f, 400, now)) return true
             K_STARE -> {
-                val still = abs(dx) < 10f && abs(dy) < 10f && eyes != null && eyes > 0.6f
+                val still = abs(dx) < 16f && abs(dy) < 16f && eyes != null && eyes > 0.6f
                 if (held(still, 3000, now)) return true
             }
         }
@@ -639,7 +636,7 @@ class FaceCheck(
             setPadding(dp(20), dp(28), dp(20), dp(20))
         }
         root.addView(TextView(act).apply {
-            text = "FACE CHECK"
+            text = "FACE CHECK  v12"
             textSize = 26f
             setTextColor(brown)
             setTypeface(typeface, Typeface.BOLD)
@@ -784,8 +781,7 @@ class FaceCheck(
         private const val K_BLINK = 1
         private const val K_YAW1 = 2
         private const val K_YAW2 = 3
-        private const val K_PITCH1 = 4
-        private const val K_PITCH2 = 5
+        private const val K_CLOSE = 4
         private const val K_ROLL1 = 6
         private const val K_ROLL2 = 7
         private const val K_SMILE = 8

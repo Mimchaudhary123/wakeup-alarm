@@ -1270,8 +1270,8 @@ class MainActivity : Activity() {
         })
 
         content.addView(label("REMIND ME", softBrown))
-        val everyValues = listOf(30, 60, 120, 180)
-        val everyLabels = listOf("30 min", "1 hour", "2 hours", "3 hours")
+        val everyValues = listOf(15, 30, 60, 120, 180)
+        val everyLabels = listOf("15 min", "30 min", "1 hour", "2 hours", "3 hours")
         val chipViews = ArrayList<TextView>()
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1291,7 +1291,7 @@ class MainActivity : Activity() {
         for (i in everyValues.indices) {
             val chip = TextView(this).apply {
                 text = everyLabels[i]
-                textSize = 14f
+                textSize = 13f
                 gravity = Gravity.CENTER
                 setTypeface(typeface, Typeface.BOLD)
                 setPadding(0, dp(10), 0, dp(10))
