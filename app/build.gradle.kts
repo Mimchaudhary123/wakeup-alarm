@@ -42,5 +42,5 @@ android {
 
 dependencies {
     // Face detection for the "Face check" stop task (the model is inside the app, no internet needed).
-    implementation("com.google.mlkit:face-detection:16.1.6")
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }
