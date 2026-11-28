@@ -59,3 +59,4 @@ Part 5 = final testing, no new features. Also check the Diagnostics lines in the
 - Editor: picker.clearFocus() before reading the time (a typed but unconfirmed time in the spinner could be saved wrongly).
 - AlarmReceiver now catches a failing startForegroundService and writes it to the log ("COULD NOT START THE ALARM SERVICE").
 - Wake-up check / recheck NOT touched.
+- v11b: Face check screen now shows the live front camera inside an oval (TextureView, mirrored, clipped by an oval outline) on a pure WHITE screen at full brightness (screen works as a flashlight in the dark); the oval border is green when a face is found, red when not. AlarmActivity is locked to portrait. All face check texts use very simple English (the user's English vocabulary is limited: keep instructions short and simple).

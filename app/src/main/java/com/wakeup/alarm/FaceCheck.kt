@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.Outline
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -19,8 +22,13 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -35,7 +43,8 @@ import kotlin.math.abs
 /**
  * The "Face check" stop task.
  *
- * The front camera looks at you for at least 1 minute. A list of steps is given one after the
+ * The front camera looks at you for at least 1 minute. You see yourself inside an oval, and the rest
+ * of the screen is bright white (it works like a flashlight, so it also works in a dark room). A list of steps is given one after the
  * other (look at the camera, blink, turn the head to both sides, up and down, tilt to both
  * shoulders, smile, stare). A step only counts when the camera REALLY sees it (ML Kit face
  * detection gives the head angles, the eye-open and the smile values).
@@ -65,8 +74,9 @@ class FaceCheck(
     private val brown = Color.parseColor("#603E1E")
     private val paleGold = Color.parseColor("#F1D9A8")
     private val glowGold = Color.parseColor("#FFC34D")
-    private val good = Color.parseColor("#7BD88F")
-    private val bad = Color.parseColor("#FF7A6B")
+    private val good = Color.parseColor("#1B8A3A")
+    private val bad = Color.parseColor("#C62828")
+    private val softText = Color.parseColor("#6B5A3E")
 
     private val d = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -79,6 +89,8 @@ class FaceCheck(
     private lateinit var timeView: TextView
     private lateinit var bar: ProgressBar
     private lateinit var escapeBtn: Button
+    private lateinit var tv: TextureView
+    private lateinit var ovalBorder: GradientDrawable
     val view: View
 
     // ---- state ----
@@ -114,6 +126,8 @@ class FaceCheck(
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
+    private var previewSurface: Surface? = null
+    private var opening = false
     private var detector: FaceDetector? = null
     private var sensorOrientation = 270
     @Volatile private var busy = false
@@ -127,19 +141,19 @@ class FaceCheck(
     //  Steps
     // ------------------------------------------------------------------
 
-    private fun blink(n: Int) = Step(K_BLINK, "Blink slowly $n times", "Close your eyes fully, then open them", n)
-    private fun yaw1() = Step(K_YAW1, "Turn your head to one side", "Left or right, your choice")
-    private fun yaw2() = Step(K_YAW2, "Now turn to the OTHER side", "Turn all the way")
-    private fun pitch1() = Step(K_PITCH1, "Tilt your head up or down", "Your choice, then hold")
-    private fun pitch2() = Step(K_PITCH2, "Now the opposite way", "If you looked up, look down")
-    private fun roll1() = Step(K_ROLL1, "Tilt your head to a shoulder", "Ear toward shoulder")
-    private fun roll2() = Step(K_ROLL2, "Now the other shoulder", "Ear toward the other shoulder")
-    private fun smile() = Step(K_SMILE, "Smile widely", "Show your teeth")
-    private fun stare() = Step(K_STARE, "Stare at the camera", "Eyes open, head still, for 3 seconds")
+    private fun blink(n: Int) = Step(K_BLINK, "Blink $n times", "Close your eyes, then open them", n)
+    private fun yaw1() = Step(K_YAW1, "Turn your head to one side", "Left or right. You choose.")
+    private fun yaw2() = Step(K_YAW2, "Now turn to the other side", "Turn it all the way")
+    private fun pitch1() = Step(K_PITCH1, "Move your head up or down", "You choose. Then wait a moment.")
+    private fun pitch2() = Step(K_PITCH2, "Now go the opposite way", "Went up? Go down. Went down? Go up.")
+    private fun roll1() = Step(K_ROLL1, "Bend your head to one shoulder", "Your ear goes near your shoulder")
+    private fun roll2() = Step(K_ROLL2, "Now the other shoulder", "Your ear goes near the other shoulder")
+    private fun smile() = Step(K_SMILE, "Smile big", "Show your teeth")
+    private fun stare() = Step(K_STARE, "Look at the camera. Do not move.", "Keep your eyes open for 3 seconds")
 
     private fun buildQueue(): ArrayList<Step> {
         val q = ArrayList<Step>()
-        q.add(Step(K_LOOK, "Look straight at the camera", "Hold still for 2 seconds"))
+        q.add(Step(K_LOOK, "Look at the camera", "Stay still for 2 seconds"))
         val groups = ArrayList<List<Step>>()
         groups.add(listOf(blink(3)))
         groups.add(listOf(yaw1(), yaw2()))
@@ -257,7 +271,7 @@ class FaceCheck(
     private fun stepDone(s: Step, now: Long) {
         resetStepState()
         pauseUntil = now + 700L
-        titleView.text = "\u2713  Good"
+        titleView.text = "\u2713  Good!"
         subView.text = ""
         val elapsed = now - taskStart
         if (queue.isEmpty()) {
@@ -289,8 +303,9 @@ class FaceCheck(
             if (done || !running) return
             val now = SystemClock.elapsedRealtime()
             val seen = lastFaceAt != 0L && now - lastFaceAt < 1500L
-            seenView.text = if (seen) "\u25CF  Face seen - alarm is quieter" else "\u25CB  Show your face to the camera"
+            seenView.text = if (seen) "\u25CF  Face found. Alarm is quieter." else "\u25CB  Put your face inside the oval"
             seenView.setTextColor(if (seen) good else bad)
+            ovalBorder.setStroke(dp(8), if (seen) good else bad)
 
             if (taskStart != 0L) {
                 val elapsed = (now - taskStart).coerceAtLeast(0L)
@@ -303,7 +318,7 @@ class FaceCheck(
                     newTry()
                     bar.progress = 0
                     timeView.text = "0 / 60 s"
-                    infoView.text = "Your face left the camera. Starting again."
+                    infoView.text = "Your face went away. Starting again."
                 }
             } else {
                 bar.progress = 0
@@ -324,7 +339,6 @@ class FaceCheck(
     // ------------------------------------------------------------------
 
     /** Opens the front camera and starts reading it. Safe to call again after [stop]. */
-    @Suppress("MissingPermission")
     fun start() {
         if (done || running) return
         running = true
@@ -338,6 +352,29 @@ class FaceCheck(
             // Back from a short interruption: the face counts as "just seen".
             lastFaceAt = now
         }
+        // Full screen brightness: the white screen works like a flashlight in a dark room.
+        try {
+            val lp = act.window.attributes
+            lp.screenBrightness = 1f
+            act.window.attributes = lp
+        } catch (e: Exception) {
+        }
+        if (tv.isAvailable) openCamera()   // otherwise the texture listener opens it as soon as it is ready
+        main.removeCallbacks(ticker)
+        main.post(ticker)
+    }
+
+    private fun pickSize(sizes: Array<android.util.Size>): android.util.Size {
+        val four3 = sizes.filter { it.width * 3 == it.height * 4 }
+        val pool = if (four3.isNotEmpty()) four3 else sizes.toList()
+        return pool.minByOrNull { abs(it.width - 640) + abs(it.height - 480) } ?: sizes[0]
+    }
+
+    @Suppress("MissingPermission")
+    private fun openCamera() {
+        if (done || !running || opening || camera != null) return
+        val tex = tv.surfaceTexture ?: return
+        opening = true
         try {
             val opts = FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -364,7 +401,12 @@ class FaceCheck(
                 return
             }
             // A small picture (about 640 x 480) is enough for the face detector and is fast.
-            val size = sizes.minByOrNull { abs(it.width - 640) + abs(it.height - 480) } ?: sizes[0]
+            val size = pickSize(sizes)
+            val pSizes = map.getOutputSizes(SurfaceTexture::class.java)
+            val pSize = if (pSizes == null || pSizes.isEmpty()) size else pickSize(pSizes)
+            tex.setDefaultBufferSize(pSize.width, pSize.height)
+            val ps = Surface(tex)
+            previewSurface = ps
 
             val t = HandlerThread("face-camera")
             t.start()
@@ -386,7 +428,7 @@ class FaceCheck(
                     try {
                         @Suppress("DEPRECATION")
                         device.createCaptureSession(
-                            listOf(r.surface),
+                            listOf(r.surface, ps),
                             object : CameraCaptureSession.StateCallback() {
                                 override fun onConfigured(s: CameraCaptureSession) {
                                     if (!running) {
@@ -397,6 +439,7 @@ class FaceCheck(
                                     try {
                                         val req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                                         req.addTarget(r.surface)
+                                        req.addTarget(ps)
                                         req.set(
                                             CaptureRequest.CONTROL_AF_MODE,
                                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
@@ -435,8 +478,6 @@ class FaceCheck(
             fallback("camera could not start: " + e.javaClass.simpleName)
             return
         }
-        main.removeCallbacks(ticker)
-        main.post(ticker)
     }
 
     /** Releases the camera. The progress is kept; [start] opens it again. */
@@ -469,6 +510,18 @@ class FaceCheck(
         }
         camThread = null
         camHandler = null
+        try {
+            previewSurface?.release()
+        } catch (e: Exception) {
+        }
+        previewSurface = null
+        opening = false
+        try {
+            val lp = act.window.attributes
+            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            act.window.attributes = lp
+        } catch (e: Exception) {
+        }
     }
 
     private fun failOnMain(why: String) {
@@ -558,57 +611,105 @@ class FaceCheck(
         val root = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(40), dp(20), dp(24))
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(20), dp(28), dp(20), dp(20))
         }
         root.addView(TextView(act).apply {
             text = "FACE CHECK"
-            textSize = 34f
-            setTextColor(glowGold)
+            textSize = 26f
+            setTextColor(brown)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            Glow.textGlow(this, dp(12).toFloat())
         })
         seenView = TextView(act).apply {
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(6))
+            setPadding(0, dp(6), 0, dp(6))
         }
         root.addView(seenView)
+
+        // ---- the oval with the camera picture ----
+        val dm = act.resources.displayMetrics
+        val ovalW = minOf((dm.widthPixels * 0.70f).toInt(), (dm.heightPixels * 0.34f).toInt())
+        val ovalH = (ovalW * 1.25f).toInt()
+        val border = dp(8)
+        ovalBorder = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+            setStroke(border, bad)
+        }
+        val frame = FrameLayout(act).apply {
+            background = ovalBorder
+            layoutParams = LinearLayout.LayoutParams(ovalW + 2 * border, ovalH + 2 * border).apply {
+                setMargins(0, dp(6), 0, dp(6))
+            }
+        }
+        val clip = FrameLayout(act).apply {
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: Outline) {
+                    outline.setOval(0, 0, v.width, v.height)
+                }
+            }
+            clipToOutline = true
+            layoutParams = FrameLayout.LayoutParams(ovalW, ovalH).apply {
+                gravity = Gravity.CENTER
+            }
+        }
+        tv = TextureView(act).apply {
+            // The picture is 3:4 (upright). It is a little taller than the oval, so it fills it.
+            layoutParams = FrameLayout.LayoutParams(ovalW, ovalW * 4 / 3).apply {
+                gravity = Gravity.CENTER
+            }
+            scaleX = -1f   // like a mirror: your left is on the left of the picture
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
+                    if (running) openCamera()
+                }
+
+                override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+
+                override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean = true
+
+                override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+            }
+        }
+        clip.addView(tv)
+        frame.addView(clip)
+        root.addView(frame)
+
         bar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             progress = 0
-            progressTintList = ColorStateList.valueOf(glowGold)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)).apply {
-                setMargins(dp(8), dp(6), dp(8), 0)
+            progressTintList = ColorStateList.valueOf(brown)
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E8D9BC"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(12)).apply {
+                setMargins(dp(8), dp(4), dp(8), 0)
             }
         }
         root.addView(bar)
         timeView = TextView(act).apply {
             textSize = 14f
-            setTextColor(paleGold)
+            setTextColor(softText)
             gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(2), 0, dp(4))
             text = "0 / 60 s"
         }
         root.addView(timeView)
 
-        root.addView(View(act).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        })
         titleView = TextView(act).apply {
-            textSize = 30f
-            setTextColor(paleGold)
+            textSize = 26f
+            setTextColor(brown)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            Glow.textGlow(this, dp(8).toFloat())
+            setPadding(0, dp(4), 0, 0)
         }
         root.addView(titleView)
         subView = TextView(act).apply {
-            textSize = 17f
-            setTextColor(Color.parseColor("#D9C497"))
+            textSize = 16f
+            setTextColor(softText)
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
         root.addView(subView)
         root.addView(View(act).apply {
@@ -617,13 +718,13 @@ class FaceCheck(
 
         infoView = TextView(act).apply {
             textSize = 13f
-            setTextColor(Color.parseColor("#D9C497"))
+            setTextColor(softText)
             gravity = Gravity.CENTER
-            text = "Hold the phone in front of your face, in some light. Keep your face in view for a whole minute."
+            text = "Hold the phone in front of you. Keep your face inside the oval for one minute."
         }
         root.addView(infoView)
         escapeBtn = Button(act).apply {
-            text = "Camera not working? Use the number task"
+            text = "Camera problem? Use the number task"
             setAllCaps(false)
             textSize = 14f
             setTextColor(brown)
@@ -636,7 +737,7 @@ class FaceCheck(
             setOnClickListener { fallback("escape button") }
         }
         root.addView(escapeBtn)
-        return Glow.screen(act, root)
+        return root
     }
 
     companion object {
