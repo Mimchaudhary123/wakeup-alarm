@@ -51,13 +51,16 @@ import kotlin.math.abs
  *
  *  - Face out of view for more than 4 seconds: everything starts again.
  *  - While the face is in view the alarm volume is 50%, otherwise it is max again.
+ *  - Not finished within 1.5 minutes: the face check is closed and the alarm is loud again
+ *    ([onTimeout], the alarm screen goes back to the "Stop alarm" button).
  *  - Camera or detector trouble: [onFallback] is called and the number task takes over.
  *  - After 3 minutes an escape button appears (so a dark room can never trap anyone).
  */
 class FaceCheck(
     private val act: Activity,
     private val onDone: () -> Unit,
-    private val onFallback: (String) -> Unit
+    private val onFallback: (String) -> Unit,
+    private val onTimeout: () -> Unit
 ) {
 
     private class Step(val kind: Int, val title: String, val sub: String, val need: Int = 1)
@@ -89,6 +92,8 @@ class FaceCheck(
     private lateinit var timeView: TextView
     private lateinit var bar: ProgressBar
     private lateinit var escapeBtn: Button
+    private lateinit var limitView: TextView
+    private val createdAt = SystemClock.elapsedRealtime()   // the time limit counts from here
     private lateinit var tv: TextureView
     private lateinit var ovalBorder: GradientDrawable
     val view: View
@@ -325,6 +330,15 @@ class FaceCheck(
                 timeView.text = "0 / 60 s"
             }
 
+            val left = LIMIT_MS - (now - createdAt)
+            if (left <= 0L) {
+                timeout()
+                return
+            }
+            val sec = (left + 999L) / 1000L
+            limitView.text = "Time left: " + (sec / 60L) + ":" + (if (sec % 60L < 10L) "0" else "") + (sec % 60L)
+            limitView.setTextColor(if (sec <= 20L) bad else brown)
+
             if (!gotFrame && now - openedAt > NO_FRAME_MS) {
                 fallback("no camera pictures arrived")
                 return
@@ -524,6 +538,16 @@ class FaceCheck(
         }
     }
 
+    /** 1.5 minutes passed without a finished face check: the alarm gets loud again. */
+    private fun timeout() {
+        if (done) return
+        done = true
+        stop()
+        AlarmService.faceGone()
+        AppLog.add(act, "face check: not finished in 90 s, the alarm is loud again")
+        onTimeout()
+    }
+
     private fun failOnMain(why: String) {
         main.post { fallback(why) }
     }
@@ -716,11 +740,20 @@ class FaceCheck(
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         })
 
+        limitView = TextView(act).apply {
+            textSize = 16f
+            setTextColor(brown)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(4))
+            text = "Time left: 1:30"
+        }
+        root.addView(limitView)
         infoView = TextView(act).apply {
             textSize = 13f
             setTextColor(softText)
             gravity = Gravity.CENTER
-            text = "Hold the phone in front of you. Keep your face inside the oval for one minute."
+            text = "Keep your face inside the oval. Finish in time, or the alarm gets loud again."
         }
         root.addView(infoView)
         escapeBtn = Button(act).apply {
@@ -741,6 +774,7 @@ class FaceCheck(
     }
 
     companion object {
+        const val LIMIT_MS = 90_000L          // 1.5 minutes to finish, then the alarm is loud again
         const val TOTAL_MS = 60_000L          // the face check lasts at least a minute
         private const val LOST_MS = 4_000L    // face out of view this long: start again
         private const val NO_FRAME_MS = 10_000L

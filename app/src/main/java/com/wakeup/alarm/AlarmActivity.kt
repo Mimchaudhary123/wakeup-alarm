@@ -43,6 +43,7 @@ class AlarmActivity : Activity() {
     private val optionViews = ArrayList<TextView>()
     private var d = 1f
     private var face: FaceCheck? = null
+    private var faceTimeouts = 0   // after 3 timeouts the number task takes over, so nobody is ever stuck
 
     // For Akhirah colours
     private val brown = Color.parseColor("#603E1E")
@@ -137,7 +138,7 @@ class AlarmActivity : Activity() {
 
     private fun startTask() {
         stage = STAGE_TASK
-        if (AlarmService.ringTask(this) == AlarmScheduler.TASK_FACE) {
+        if (AlarmService.ringTask(this) == AlarmScheduler.TASK_FACE && faceTimeouts < 3) {
             if (FaceCheck.available(this)) {
                 startFaceTask()
                 return
@@ -157,6 +158,13 @@ class AlarmActivity : Activity() {
             onFallback = {
                 face = null
                 startNumberTask()
+            },
+            onTimeout = {
+                // 1.5 minutes without finishing: back to the loud alarm and the Stop button.
+                face = null
+                faceTimeouts++
+                Toast.makeText(this, "Time is over. The alarm is loud again.", Toast.LENGTH_LONG).show()
+                showLanding()
             }
         )
         face = fc
