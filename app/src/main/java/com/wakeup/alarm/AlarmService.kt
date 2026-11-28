@@ -57,7 +57,9 @@ class AlarmService : Service() {
     private fun alarmStreamAudible(): Boolean =
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            !am.isStreamMute(AudioManager.STREAM_ALARM) && am.getStreamVolume(AudioManager.STREAM_ALARM) > 0
+            val muted = am.isStreamMute(AudioManager.STREAM_ALARM)
+            val vol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            (!muted) && (vol > 0)
         } catch (e: Exception) {
             true
         }
@@ -381,7 +383,9 @@ class AlarmService : Service() {
         } catch (e: Exception) {
             return
         }
-        val quiet = SystemClock.elapsedRealtime() < quietUntil
+        val nowMs = SystemClock.elapsedRealtime()
+        // Quiet = the one-time 50 s period of the number task, OR the face is in view of the camera.
+        val quiet = nowMs < quietUntil || nowMs < faceQuietUntil
         try {
             if (am.isStreamMute(AudioManager.STREAM_ALARM)) {
                 am.adjustStreamVolume(AudioManager.STREAM_ALARM, AudioManager.ADJUST_UNMUTE, 0)
@@ -425,6 +429,7 @@ class AlarmService : Service() {
         }
         quietUntil = 0L
         quietUsed = false
+        faceQuietUntil = 0L
         handler.removeCallbacks(volumeWatchdog)
         handler.removeCallbacks(relaunchWatch)
         if (observerRegistered) {
@@ -475,9 +480,42 @@ class AlarmService : Service() {
         @Volatile
         private var quietUsed = false
 
+        /** While the camera sees the face the volume stays at 50%. It runs out 2.5 s after the last sighting. */
+        @Volatile
+        private var faceQuietUntil = 0L
+
+        private const val KEY_RING_TASK = "ring_task"
+
+        /** Called by the face check for every camera frame that shows a face. */
+        fun faceSeen() {
+            if (isRinging) faceQuietUntil = SystemClock.elapsedRealtime() + 2500L
+        }
+
+        /** The face check is over (done or given up): the volume goes back to max at once. */
+        fun faceGone() {
+            faceQuietUntil = 0L
+        }
+
+        /** Remembers which stop task belongs to the ring that is starting. */
+        fun saveRingTask(c: Context, task: Int) {
+            try {
+                c.createDeviceProtectedStorageContext().getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+                    .edit().putInt(KEY_RING_TASK, task).apply()
+            } catch (e: Exception) {
+            }
+        }
+
+        fun ringTask(c: Context): Int =
+            try {
+                c.createDeviceProtectedStorageContext().getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+                    .getInt(KEY_RING_TASK, 0)
+            } catch (e: Exception) {
+                0
+            }
+
         /**
          * Starts the 50 second quiet period (volume 50%). It works ONLY ONCE per alarm:
-         * later calls do nothing. After 30 seconds the watchdog puts the volume back to max.
+         * later calls do nothing. After 50 seconds the watchdog puts the volume back to max.
          */
         fun startQuietPeriod() {
             if (quietUsed || !isRinging) return

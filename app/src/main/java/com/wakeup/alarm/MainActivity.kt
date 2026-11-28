@@ -252,6 +252,15 @@ class MainActivity : Activity() {
             AlarmScheduler.scheduleTest(this, 10_000)
             Toast.makeText(this, "The test alarm will ring in 10 seconds.", Toast.LENGTH_SHORT).show()
         })
+        body.addView(styledButton("Test the face check", Color.TRANSPARENT, paleGold, paleGold) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
+                Toast.makeText(this, "Allow the camera, then tap this button again.", Toast.LENGTH_LONG).show()
+            } else {
+                AlarmScheduler.scheduleTestFace(this, 10_000)
+                Toast.makeText(this, "Rings in 10 s. Stop it with the face check.", Toast.LENGTH_LONG).show()
+            }
+        })
         body.addView(styledButton("Test the wake-up check", Color.TRANSPARENT, paleGold, paleGold) {
             AlarmScheduler.scheduleTestWithCheck(this, 10_000)
             Toast.makeText(
@@ -541,7 +550,8 @@ class MainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         val base = if (a.label.isEmpty()) repeatText(a) else a.label + "  \u2022  " + repeatText(a)
-        val sub = if (a.check) base + "  \u2022  Check" else base
+        val withCheck = if (a.check) base + "  \u2022  Check" else base
+        val sub = if (a.task == AlarmScheduler.TASK_FACE) withCheck + "  \u2022  Face" else withCheck
         info.addView(TextView(this).apply {
             text = sub
             textSize = 14f
@@ -592,6 +602,7 @@ class MainActivity : Activity() {
         var mask = existing?.days ?: 0
         // New alarms start with the wake-up check ON; alarms that existed before start with it OFF.
         var checkOn = existing?.check ?: true
+        var taskKind = existing?.task ?: AlarmScheduler.TASK_NUMBERS
         var yy = storedDate?.year ?: now.get(Calendar.YEAR)
         var mm = storedDate?.month ?: now.get(Calendar.MONTH)
         var dd = storedDate?.day ?: now.get(Calendar.DAY_OF_MONTH)
@@ -761,7 +772,73 @@ class MainActivity : Activity() {
         checkRow.addView(checkSwitch)
         content.addView(checkRow)
 
+        // ---- the task that stops this alarm ----
+        content.addView(TextView(this).apply {
+            text = "Task to stop the alarm"
+            textSize = 16f
+            setTextColor(brown)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(4))
+        })
+        val taskRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val segNumbers = TextView(this)
+        val segFace = TextView(this)
+        for (tv in listOf(segNumbers, segFace)) {
+            tv.textSize = 15f
+            tv.gravity = Gravity.CENTER
+            tv.setTypeface(tv.typeface, Typeface.BOLD)
+            tv.setPadding(0, dp(10), 0, dp(10))
+            tv.layoutParams = LinearLayout.LayoutParams(0, wrapContent, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+            taskRow.addView(tv)
+        }
+        segNumbers.text = "Number task"
+        segFace.text = "Face check"
+        val taskInfo = TextView(this).apply {
+            textSize = 12f
+            setTextColor(softBrown)
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        fun styleTask() {
+            for (pair in listOf(
+                Pair(segNumbers, taskKind == AlarmScheduler.TASK_NUMBERS),
+                Pair(segFace, taskKind == AlarmScheduler.TASK_FACE)
+            )) {
+                val tv = pair.first
+                val active = pair.second
+                tv.setTextColor(if (active) paleGold else brown)
+                tv.background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(if (active) brown else Color.TRANSPARENT)
+                    setStroke(dp(1), brown)
+                }
+            }
+            taskInfo.text = if (taskKind == AlarmScheduler.TASK_FACE) {
+                "The front camera watches you for 1 minute: blink, turn your head, smile, stare. " +
+                    "The alarm is quieter while your face is in view."
+            } else {
+                "10 rounds of matching the number."
+            }
+        }
+        segNumbers.setOnClickListener {
+            taskKind = AlarmScheduler.TASK_NUMBERS
+            styleTask()
+        }
+        segFace.setOnClickListener {
+            taskKind = AlarmScheduler.TASK_FACE
+            styleTask()
+            // The camera permission cannot be asked while the alarm rings, so ask it now.
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
+            }
+        }
+        styleTask()
+        content.addView(taskRow)
+        content.addView(taskInfo)
+
         fun trySave() {
+            picker.clearFocus()   // commits a time that was typed but not confirmed yet
             val h = picker.hour
             val mi = picker.minute
             var days = if (repeatMode) mask else 0
@@ -786,7 +863,8 @@ class MainActivity : Activity() {
                 hour = h, minute = mi, enabled = true, days = days,
                 year = y, month = mo, day = da,
                 label = labelEdit.text.toString().trim(),
-                check = checkOn
+                check = checkOn,
+                task = taskKind
             )
             val next = AlarmScheduler.nextTrigger(item)
             if (next == null) {
@@ -1459,5 +1537,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PERM_REQUEST = 3
+        private const val CAMERA_REQUEST = 4
     }
 }

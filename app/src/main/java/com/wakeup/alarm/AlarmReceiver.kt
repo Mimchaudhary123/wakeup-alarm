@@ -11,7 +11,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val now = System.currentTimeMillis()
         AppLog.add(
             context,
-            "alarm " + (if (id > 0) "#$id" else if (id == 0) "test" else "old") + " fired" +
+            "alarm " + (if (id > 0) "#$id" else if (id == 0) "test" else if (id == AlarmScheduler.TEST_FACE_ID) "face test" else "old") + " fired" +
                 (if (planned > 0L) ", planned " + AppLog.time(planned) + ", late by " + (now - planned) / 1000 + " s" else "")
         )
         if (id > 0) {
@@ -36,7 +36,19 @@ class AlarmReceiver : BroadcastReceiver() {
                 else -> 0
             }
         )
+        // Which task stops this ring? Saved where it can be read even before the first unlock.
+        val task = when {
+            id > 0 -> AlarmScheduler.get(context, id)?.task ?: AlarmScheduler.TASK_NUMBERS
+            id == AlarmScheduler.TEST_FACE_ID -> AlarmScheduler.TASK_FACE
+            else -> AlarmScheduler.TASK_NUMBERS
+        }
+        AlarmService.saveRingTask(context, task)
         // id 0 is the "ring in 10 seconds" test, -1 is an old alarm: both just ring.
-        context.startForegroundService(Intent(context, AlarmService::class.java))
+        try {
+            context.startForegroundService(Intent(context, AlarmService::class.java))
+        } catch (e: Exception) {
+            // Never lose an alarm silently: write it in the log so Diagnostics shows why.
+            AppLog.add(context, "COULD NOT START THE ALARM SERVICE: " + e.javaClass.simpleName + " " + (e.message ?: ""))
+        }
     }
 }

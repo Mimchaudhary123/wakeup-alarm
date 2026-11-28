@@ -23,7 +23,8 @@ data class AlarmItem(
     val month: Int,
     val day: Int,
     val label: String,
-    val check: Boolean = true    // true = the wake-up check and recheck follow this alarm
+    val check: Boolean = true,   // true = the wake-up check and recheck follow this alarm
+    val task: Int = 0            // 0 = number task, 1 = face check (camera)
 )
 
 object AlarmScheduler {
@@ -41,8 +42,12 @@ object AlarmScheduler {
     const val EXTRA_TRIGGER_AT = "trigger_at"
     const val TEST_ID = 0
     const val TEST_CHECK_ID = -2
+    const val TEST_FACE_ID = -3
+    const val TASK_NUMBERS = 0
+    const val TASK_FACE = 1
     private const val TEST_REQUEST = 999999
     private const val TEST_CHECK_REQUEST = 999998
+    private const val TEST_FACE_REQUEST = 999997
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -86,7 +91,8 @@ object AlarmScheduler {
                         month = o.optInt("month", 0),
                         day = o.optInt("day", 1),
                         label = o.optString("label", ""),
-                        check = o.optBoolean("check", true)
+                        check = o.optBoolean("check", true),
+                        task = o.optInt("task", 0)
                     )
                 )
             }
@@ -110,6 +116,7 @@ object AlarmScheduler {
                     .put("day", a.day)
                     .put("label", a.label)
                     .put("check", a.check)
+                    .put("task", a.task)
             )
         }
         prefs(c).edit().putString(KEY_ALARMS, arr.toString()).apply()
@@ -237,6 +244,11 @@ object AlarmScheduler {
         scheduleAt(c, TEST_CHECK_ID, System.currentTimeMillis() + delayMillis)
     }
 
+    /** A test ring that asks for the face check as its stop task. */
+    fun scheduleTestFace(c: Context, delayMillis: Long) {
+        scheduleAt(c, TEST_FACE_ID, System.currentTimeMillis() + delayMillis)
+    }
+
     private fun scheduleAt(c: Context, id: Int, triggerAt: Long) {
         val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val showIntent = PendingIntent.getActivity(
@@ -259,6 +271,7 @@ object AlarmScheduler {
         val request = when (id) {
             TEST_ID -> TEST_REQUEST
             TEST_CHECK_ID -> TEST_CHECK_REQUEST
+            TEST_FACE_ID -> TEST_FACE_REQUEST
             else -> id
         }
         return PendingIntent.getBroadcast(

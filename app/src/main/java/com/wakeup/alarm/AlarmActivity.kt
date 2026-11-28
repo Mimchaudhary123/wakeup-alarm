@@ -24,7 +24,8 @@ import kotlin.random.Random
 /**
  * Three screens in one activity:
  *  1) LANDING: big "Stop alarm" button (the alarm keeps ringing).
- *  2) TASK:    the number game. The first time it opens, the alarm volume drops to 50% for 30 s.
+ *  2) TASK:    the number game (the first time it opens, the alarm volume drops to 50% for 50 s)
+ *              OR the face check (camera, about 1 minute, volume 50% while the face is in view).
  *  3) DHIKR:   shown after the task. Closes ONLY with its Close button.
  */
 class AlarmActivity : Activity() {
@@ -41,6 +42,7 @@ class AlarmActivity : Activity() {
     private lateinit var leftView: TextView
     private val optionViews = ArrayList<TextView>()
     private var d = 1f
+    private var face: FaceCheck? = null
 
     // For Akhirah colours
     private val brown = Color.parseColor("#603E1E")
@@ -135,10 +137,39 @@ class AlarmActivity : Activity() {
 
     private fun startTask() {
         stage = STAGE_TASK
+        if (AlarmService.ringTask(this) == AlarmScheduler.TASK_FACE) {
+            if (FaceCheck.available(this)) {
+                startFaceTask()
+                return
+            }
+            AppLog.add(this, "face check not possible (no camera permission or no front camera): number task instead")
+        }
+        startNumberTask()
+    }
+
+    private fun startFaceTask() {
+        val fc = FaceCheck(
+            this,
+            onDone = {
+                face = null
+                finishAlarm()
+            },
+            onFallback = {
+                face = null
+                startNumberTask()
+            }
+        )
+        face = fc
+        setContentView(fc.view)
+        fc.start()
+    }
+
+    private fun startNumberTask() {
+        stage = STAGE_TASK
         round = 1
         optionViews.clear()
         buildNumberGame()
-        // Volume drops to 50% for 30 seconds. Works only once per alarm.
+        // Volume drops to 50% for 50 seconds. Works only once per alarm.
         AlarmService.startQuietPeriod()
     }
 
@@ -386,6 +417,7 @@ class AlarmActivity : Activity() {
             }
             isForeground = true
             enterLockTask()
+            face?.start()   // the camera was released in onPause: open it again
             return
         }
         // Not ringing: only the dhikr screen may stay. Any other screen is stale.
@@ -398,6 +430,13 @@ class AlarmActivity : Activity() {
     override fun onPause() {
         super.onPause()
         isForeground = false
+        face?.stop()
+    }
+
+    override fun onDestroy() {
+        face?.stop()
+        face = null
+        super.onDestroy()
     }
 
     /** Screen pinning: blocks Home, Recents and the notification shade while the alarm rings. */
