@@ -217,11 +217,13 @@ class AlarmService : Service() {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             val speaker = builtInSpeaker()
+            val custom = customSoundFile(this)
+            val useCustom = custom.exists() && custom.length() > 0L
             player = MediaPlayer().apply {
                 setAudioAttributes(
                     soundAttributes()
                 )
-                setDataSource(this@AlarmService, uri)
+                if (useCustom) setDataSource(custom.absolutePath) else setDataSource(this@AlarmService, uri)
                 // Always the phone's own speaker, never Bluetooth earbuds lying somewhere unheard.
                 if (speaker != null) setPreferredDevice(speaker)
                 isLooping = true
@@ -485,6 +487,10 @@ class AlarmService : Service() {
         private var faceQuietUntil = 0L
 
         private const val KEY_RING_TASK = "ring_task"
+
+        /** The alarm sound the user picked from the phone (a copy kept inside the app, so it always plays). */
+        fun customSoundFile(c: Context): File =
+            File(c.createDeviceProtectedStorageContext().filesDir, "alarm_sound.bin")
 
         /** Called by the face check for every camera frame that shows a face. */
         fun faceSeen() {

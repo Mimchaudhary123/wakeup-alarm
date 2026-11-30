@@ -252,6 +252,28 @@ class MainActivity : Activity() {
             AlarmScheduler.scheduleTest(this, 10_000)
             Toast.makeText(this, "The test alarm will ring in 10 seconds.", Toast.LENGTH_SHORT).show()
         })
+        body.addView(styledButton("Choose alarm sound", Color.TRANSPARENT, paleGold, paleGold) {
+            val has = AlarmService.customSoundFile(this).let { it.exists() && it.length() > 0L }
+            android.app.AlertDialog.Builder(this)
+                .setTitle(if (has) "Alarm sound: your own file" else "Alarm sound: default")
+                .setItems(arrayOf("Choose a sound file from my phone", "Use the default sound")) { _, which ->
+                    if (which == 0) {
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        i.addCategory(Intent.CATEGORY_OPENABLE)
+                        i.type = "audio/*"
+                        try {
+                            startActivityForResult(i, SOUND_REQUEST)
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "No file picker found on this phone.", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        AlarmService.customSoundFile(this).delete()
+                        Toast.makeText(this, "The default alarm sound is back.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
         body.addView(styledButton("Test the face check", Color.TRANSPARENT, paleGold, paleGold) {
             if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
@@ -376,6 +398,38 @@ class MainActivity : Activity() {
         root.addView(scroll, FrameLayout.LayoutParams(matchParent, matchParent))
         root.addView(gateView, FrameLayout.LayoutParams(matchParent, matchParent))
         setContentView(root)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SOUND_REQUEST || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        Thread {
+            var ok = false
+            try {
+                val target = AlarmService.customSoundFile(this)
+                val tmp = java.io.File(target.parentFile, "alarm_sound.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { out -> input.copyTo(out) }
+                }
+                if (tmp.length() in 1L..30_000_000L) {
+                    target.delete()
+                    ok = tmp.renameTo(target)
+                } else {
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                ok = false
+            }
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    if (ok) "Sound saved. Tap \"Test: ring in 10 seconds\" to hear it."
+                    else "This file could not be used. Try another one (smaller than 30 MB).",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -1538,5 +1592,6 @@ class MainActivity : Activity() {
     companion object {
         private const val PERM_REQUEST = 3
         private const val CAMERA_REQUEST = 4
+        private const val SOUND_REQUEST = 5
     }
 }

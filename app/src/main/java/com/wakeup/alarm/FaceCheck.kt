@@ -7,9 +7,11 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.ImageFormat
-import android.graphics.Outline
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
-import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -26,7 +28,6 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Button
@@ -51,7 +52,7 @@ import kotlin.math.abs
  *
  *  - Face out of view for more than 4 seconds: everything starts again.
  *  - While the face is in view the alarm volume is 50%, otherwise it is max again.
- *  - Not finished within 1.5 minutes: the face check is closed and the alarm is loud again
+ *  - Not finished within 2 minutes: the face check is closed and the alarm is loud again
  *    ([onTimeout], the alarm screen goes back to the "Stop alarm" button).
  *  - Camera or detector trouble: [onFallback] is called and the number task takes over.
  *  - After 3 minutes an escape button appears (so a dark room can never trap anyone).
@@ -95,7 +96,7 @@ class FaceCheck(
     private lateinit var limitView: TextView
     private val createdAt = SystemClock.elapsedRealtime()   // the time limit counts from here
     private lateinit var tv: TextureView
-    private lateinit var ovalBorder: GradientDrawable
+    private lateinit var mask: OvalMask
     val view: View
 
     // ---- state ----
@@ -152,7 +153,6 @@ class FaceCheck(
     private fun roll1() = Step(K_ROLL1, "Bend your head to one shoulder", "Your ear goes near your shoulder")
     private fun roll2() = Step(K_ROLL2, "Now the other shoulder", "Your ear goes near the other shoulder")
     private fun smile() = Step(K_SMILE, "Smile big", "Show your teeth")
-    private fun stare() = Step(K_STARE, "Look at the camera. Do not move.", "Keep your eyes open for 3 seconds")
 
     private fun buildQueue(): ArrayList<Step> {
         val q = ArrayList<Step>()
@@ -163,7 +163,6 @@ class FaceCheck(
         groups.add(listOf(closeEyes()))
         groups.add(listOf(smile()))
         groups.add(listOf(roll1(), roll2()))
-        groups.add(listOf(stare()))
         groups.shuffle()
         for (g in groups) q.addAll(g)
         return q
@@ -175,8 +174,7 @@ class FaceCheck(
             listOf(blink(2)),
             listOf(yaw1(), yaw2()),
             listOf(closeEyes()),
-            listOf(smile()),
-            listOf(stare())
+            listOf(smile())
         ).random()
 
     private fun newTry() {
@@ -307,7 +305,8 @@ class FaceCheck(
             val seen = lastFaceAt != 0L && now - lastFaceAt < 1500L
             seenView.text = if (seen) "\u25CF  Face found. Alarm is quieter." else "\u25CB  Put your face inside the oval"
             seenView.setTextColor(if (seen) good else bad)
-            ovalBorder.setStroke(dp(8), if (seen) good else bad)
+            mask.ringColor = if (seen) good else bad
+            mask.invalidate()
 
             if (taskStart != 0L) {
                 val elapsed = (now - taskStart).coerceAtLeast(0L)
@@ -541,7 +540,7 @@ class FaceCheck(
         done = true
         stop()
         AlarmService.faceGone()
-        AppLog.add(act, "face check: not finished in 90 s, the alarm is loud again")
+        AppLog.add(act, "face check: not finished in 2 minutes, the alarm is loud again")
         onTimeout()
     }
 
@@ -636,7 +635,7 @@ class FaceCheck(
             setPadding(dp(20), dp(28), dp(20), dp(20))
         }
         root.addView(TextView(act).apply {
-            text = "FACE CHECK  v12"
+            text = "FACE CHECK  v13"
             textSize = 26f
             setTextColor(brown)
             setTypeface(typeface, Typeface.BOLD)
@@ -651,35 +650,23 @@ class FaceCheck(
         root.addView(seenView)
 
         // ---- the oval with the camera picture ----
+        // The picture is drawn full size, then a white sheet with an oval hole is laid on top.
+        // So the picture can only be seen INSIDE the oval, on every phone.
         val dm = act.resources.displayMetrics
         val ovalW = minOf((dm.widthPixels * 0.70f).toInt(), (dm.heightPixels * 0.34f).toInt())
         val ovalH = (ovalW * 1.25f).toInt()
         val border = dp(8)
-        ovalBorder = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.WHITE)
-            setStroke(border, bad)
-        }
+        val fw = ovalW + 2 * border
+        val fh = ovalH + 2 * border
         val frame = FrameLayout(act).apply {
-            background = ovalBorder
-            layoutParams = LinearLayout.LayoutParams(ovalW + 2 * border, ovalH + 2 * border).apply {
+            setBackgroundColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(fw, fh).apply {
                 setMargins(0, dp(6), 0, dp(6))
-            }
-        }
-        val clip = FrameLayout(act).apply {
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, outline: Outline) {
-                    outline.setOval(0, 0, v.width, v.height)
-                }
-            }
-            clipToOutline = true
-            layoutParams = FrameLayout.LayoutParams(ovalW, ovalH).apply {
-                gravity = Gravity.CENTER
             }
         }
         tv = TextureView(act).apply {
             // The picture is 3:4 (upright). It is a little taller than the oval, so it fills it.
-            layoutParams = FrameLayout.LayoutParams(ovalW, ovalW * 4 / 3).apply {
+            layoutParams = FrameLayout.LayoutParams(fw, fw * 4 / 3).apply {
                 gravity = Gravity.CENTER
             }
             scaleX = -1f   // like a mirror: your left is on the left of the picture
@@ -695,8 +682,10 @@ class FaceCheck(
                 override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
             }
         }
-        clip.addView(tv)
-        frame.addView(clip)
+        frame.addView(tv)
+        mask = OvalMask(act, bad)
+        mask.layoutParams = FrameLayout.LayoutParams(fw, fh)
+        frame.addView(mask)
         root.addView(frame)
 
         bar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -743,7 +732,7 @@ class FaceCheck(
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(4))
-            text = "Time left: 1:30"
+            text = "Time left: 2:00"
         }
         root.addView(limitView)
         infoView = TextView(act).apply {
@@ -771,7 +760,7 @@ class FaceCheck(
     }
 
     companion object {
-        const val LIMIT_MS = 90_000L          // 1.5 minutes to finish, then the alarm is loud again
+        const val LIMIT_MS = 120_000L         // 2 minutes to finish, then the alarm is loud again
         const val TOTAL_MS = 60_000L          // the face check lasts at least a minute
         private const val LOST_MS = 4_000L    // face out of view this long: start again
         private const val NO_FRAME_MS = 10_000L
@@ -793,5 +782,31 @@ class FaceCheck(
             val cam = c.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
             return perm && cam
         }
+    }
+}
+
+/** A white sheet with an oval hole and a coloured ring: it hides the camera picture outside the oval. */
+private class OvalMask(c: Context, startColor: Int) : View(c) {
+    var ringColor: Int = startColor
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val path = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val sw = 8f * resources.displayMetrics.density
+        val oval = RectF(sw / 2f, sw / 2f, w - sw / 2f, h - sw / 2f)
+        path.reset()
+        path.fillType = Path.FillType.EVEN_ODD
+        path.addRect(0f, 0f, w, h, Path.Direction.CW)
+        path.addOval(oval, Path.Direction.CW)
+        canvas.drawPath(path, bg)
+        ring.color = ringColor
+        ring.strokeWidth = sw
+        canvas.drawOval(oval, ring)
     }
 }
