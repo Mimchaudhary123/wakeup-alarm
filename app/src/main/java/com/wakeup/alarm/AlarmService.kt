@@ -497,6 +497,11 @@ class AlarmService : Service() {
             if (isRinging) faceQuietUntil = SystemClock.elapsedRealtime() + 2500L
         }
 
+        /** Keeps the volume at 50% for [ms] more milliseconds (used while you prepare and while you walk). */
+        fun quietHold(ms: Long) {
+            if (isRinging) faceQuietUntil = maxOf(faceQuietUntil, SystemClock.elapsedRealtime() + ms)
+        }
+
         /** The face check is over (done or given up): the volume goes back to max at once. */
         fun faceGone() {
             faceQuietUntil = 0L

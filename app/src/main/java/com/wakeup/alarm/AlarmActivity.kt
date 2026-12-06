@@ -43,6 +43,11 @@ class AlarmActivity : Activity() {
     private val optionViews = ArrayList<TextView>()
     private var d = 1f
     private var face: FaceCheck? = null
+    private var steps: StepCheck? = null
+    private var facePassed = false   // the face check was passed: after a timeout only the walking is repeated
+    private var prepUsed = false
+    private val prepHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var prepRunnable: Runnable? = null
     private var faceTimeouts = 0   // after 3 timeouts the number task takes over, so nobody is ever stuck
 
     // For Akhirah colours
@@ -140,7 +145,7 @@ class AlarmActivity : Activity() {
         stage = STAGE_TASK
         if (AlarmService.ringTask(this) == AlarmScheduler.TASK_FACE && faceTimeouts < 3) {
             if (FaceCheck.available(this)) {
-                startFaceTask()
+                if (facePassed) startStepTask() else startPrep()
                 return
             }
             AppLog.add(this, "face check not possible (no camera permission or no front camera): number task instead")
@@ -153,7 +158,8 @@ class AlarmActivity : Activity() {
             this,
             onDone = {
                 face = null
-                finishAlarm()
+                facePassed = true
+                startStepTask()
             },
             onFallback = {
                 face = null
@@ -170,6 +176,110 @@ class AlarmActivity : Activity() {
         face = fc
         setContentView(fc.view)
         fc.start()
+    }
+
+    /** 30 seconds to get ready (quiet alarm, no timer) before the face check starts. */
+    private fun startPrep() {
+        stage = STAGE_TASK
+        val first = !prepUsed
+        prepUsed = true
+        if (first) AlarmService.quietHold(PREP_MS)   // the quiet time works only once per ring
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(50), dp(20), dp(24))
+        }
+        root.addView(TextView(this).apply {
+            text = "GET READY"
+            textSize = 32f
+            setTextColor(Glow.GOLD)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            Glow.textGlow(this, dp(10).toFloat())
+        })
+        root.addView(TextView(this).apply {
+            text = "The face check starts soon.\nSit up, open your eyes, and hold the phone in front of your face."
+            textSize = 17f
+            setTextColor(Glow.PALE)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        })
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        })
+        val count = TextView(this).apply {
+            textSize = 90f
+            setTextColor(Glow.GOLD)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            text = (PREP_MS / 1000L).toString()
+            Glow.textGlow(this, dp(14).toFloat())
+        }
+        root.addView(count)
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        })
+        root.addView(Button(this).apply {
+            text = "I am ready - start now"
+            setAllCaps(false)
+            textSize = 16f
+            setTextColor(Color.parseColor("#603E1E"))
+            stateListAnimator = null
+            background = Glow.goldFill(dp(14).toFloat())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
+            setOnClickListener { endPrep() }
+        })
+        setContentView(Glow.screen(this, root))
+        var left = PREP_MS / 1000L
+        val r = object : Runnable {
+            override fun run() {
+                left--
+                if (left <= 0L) {
+                    endPrep()
+                    return
+                }
+                count.text = left.toString()
+                prepHandler.postDelayed(this, 1000L)
+            }
+        }
+        prepRunnable = r
+        prepHandler.postDelayed(r, 1000L)
+    }
+
+    private fun endPrep() {
+        val r = prepRunnable ?: return
+        prepHandler.removeCallbacks(r)
+        prepRunnable = null
+        startFaceTask()
+    }
+
+    /** After the face check: walk 20 steps (so you must get out of bed). */
+    private fun startStepTask() {
+        if (!StepCheck.available(this)) {
+            AppLog.add(this, "step check not possible (no step sensor or no permission): skipped")
+            finishAlarm()
+            return
+        }
+        val sc = StepCheck(
+            this,
+            onDone = {
+                steps = null
+                finishAlarm()
+            },
+            onFallback = {
+                steps = null
+                startNumberTask()
+            },
+            onTimeout = {
+                steps = null
+                faceTimeouts++
+                Toast.makeText(this, "Time is over. The alarm is loud again.", Toast.LENGTH_LONG).show()
+                showLanding()
+            }
+        )
+        steps = sc
+        setContentView(sc.view)
+        sc.start()
     }
 
     private fun startNumberTask() {
@@ -443,6 +553,9 @@ class AlarmActivity : Activity() {
     }
 
     override fun onDestroy() {
+        prepRunnable?.let { prepHandler.removeCallbacks(it) }
+        steps?.stop()
+        steps = null
         face?.stop()
         face = null
         super.onDestroy()
@@ -483,6 +596,7 @@ class AlarmActivity : Activity() {
     }
 
     companion object {
+        private const val PREP_MS = 30_000L   // time to get ready after tapping Stop alarm
         private const val STAGE_LANDING = 0
         private const val STAGE_TASK = 1
         private const val STAGE_DHIKR = 2

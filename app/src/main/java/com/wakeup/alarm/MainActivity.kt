@@ -275,9 +275,9 @@ class MainActivity : Activity() {
                 .show()
         })
         body.addView(styledButton("Test the face check", Color.TRANSPARENT, paleGold, paleGold) {
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
-                Toast.makeText(this, "Allow the camera, then tap this button again.", Toast.LENGTH_LONG).show()
+            if (missingFacePermissions().isNotEmpty()) {
+                askFacePermissions()
+                Toast.makeText(this, "Allow the camera and the walking steps, then tap this button again.", Toast.LENGTH_LONG).show()
             } else {
                 AlarmScheduler.scheduleTestFace(this, 10_000)
                 Toast.makeText(this, "Rings in 10 s. Stop it with the face check.", Toast.LENGTH_LONG).show()
@@ -398,6 +398,25 @@ class MainActivity : Activity() {
         root.addView(scroll, FrameLayout.LayoutParams(matchParent, matchParent))
         root.addView(gateView, FrameLayout.LayoutParams(matchParent, matchParent))
         setContentView(root)
+    }
+
+    /** Camera (face check) and physical activity (step counting). */
+    private fun missingFacePermissions(): List<String> {
+        val need = ArrayList<String>()
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.CAMERA)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            need.add(Manifest.permission.ACTIVITY_RECOGNITION)
+        }
+        return need
+    }
+
+    private fun askFacePermissions() {
+        val need = missingFacePermissions()
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), CAMERA_REQUEST)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -870,7 +889,7 @@ class MainActivity : Activity() {
             }
             taskInfo.text = if (taskKind == AlarmScheduler.TASK_FACE) {
                 "The front camera watches you for 1 minute: blink, turn your head, smile, stare. " +
-                    "The alarm is quieter while your face is in view."
+                    "The alarm is quieter while your face is in view. After that you walk 20 steps."
             } else {
                 "10 rounds of matching the number."
             }
@@ -882,10 +901,8 @@ class MainActivity : Activity() {
         segFace.setOnClickListener {
             taskKind = AlarmScheduler.TASK_FACE
             styleTask()
-            // The camera permission cannot be asked while the alarm rings, so ask it now.
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
-            }
+            // The permissions cannot be asked while the alarm rings, so ask them now.
+            askFacePermissions()
         }
         styleTask()
         content.addView(taskRow)

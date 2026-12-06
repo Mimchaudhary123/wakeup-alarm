@@ -61,7 +61,9 @@ class FaceCheck(
     private val act: Activity,
     private val onDone: () -> Unit,
     private val onFallback: (String) -> Unit,
-    private val onTimeout: () -> Unit
+    private val onTimeout: () -> Unit,
+    private val limitMs: Long = LIMIT_MS,
+    private val quick: Boolean = false   // true = the short "are you awake?" check (about 20 seconds)
 ) {
 
     private class Step(val kind: Int, val title: String, val sub: String, val need: Int = 1)
@@ -84,6 +86,8 @@ class FaceCheck(
 
     private val d = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
+    private val needMs = if (quick) 0L else TOTAL_MS
+    private val barMs = if (quick) 20_000L else TOTAL_MS
 
     // ---- UI ----
     private lateinit var seenView: TextView
@@ -157,6 +161,11 @@ class FaceCheck(
     private fun buildQueue(): ArrayList<Step> {
         val q = ArrayList<Step>()
         q.add(Step(K_LOOK, "Look at the camera", "Stay still for 2 seconds"))
+        if (quick) {
+            q.add(blink(2))
+            q.addAll(listOf(listOf(smile()), listOf(closeEyes()), listOf(yaw1(), yaw2())).random())
+            return q
+        }
         val groups = ArrayList<List<Step>>()
         groups.add(listOf(blink(3)))
         groups.add(listOf(yaw1(), yaw2()))
@@ -275,7 +284,7 @@ class FaceCheck(
         subView.text = ""
         val elapsed = now - taskStart
         if (queue.isEmpty()) {
-            if (elapsed >= TOTAL_MS) {
+            if (elapsed >= needMs) {
                 finishOk()
                 return
             }
@@ -310,23 +319,23 @@ class FaceCheck(
 
             if (taskStart != 0L) {
                 val elapsed = (now - taskStart).coerceAtLeast(0L)
-                bar.progress = (elapsed * 1000L / TOTAL_MS).coerceAtMost(1000L).toInt()
-                timeView.text = "${minOf(elapsed / 1000L, 60L)} / 60 s"
+                bar.progress = (elapsed * 1000L / barMs).coerceAtMost(1000L).toInt()
+                timeView.text = "${minOf(elapsed / 1000L, barMs / 1000L)} / ${barMs / 1000L} s"
                 // Face out of view for too long: start again from the beginning.
                 if (lastFaceAt != 0L && now - lastFaceAt > LOST_MS && now >= pauseUntil) {
                     restarts++
                     AppLog.add(act, "face check: face lost, starting again")
                     newTry()
                     bar.progress = 0
-                    timeView.text = "0 / 60 s"
+                    timeView.text = "0 / ${barMs / 1000L} s"
                     infoView.text = "Your face went away. Starting again."
                 }
             } else {
                 bar.progress = 0
-                timeView.text = "0 / 60 s"
+                timeView.text = "0 / ${barMs / 1000L} s"
             }
 
-            val left = LIMIT_MS - (now - createdAt)
+            val left = limitMs - (now - createdAt)
             if (left <= 0L) {
                 timeout()
                 return
@@ -540,7 +549,7 @@ class FaceCheck(
         done = true
         stop()
         AlarmService.faceGone()
-        AppLog.add(act, "face check: not finished in 2 minutes, the alarm is loud again")
+        AppLog.add(act, "face check: not finished in time, the alarm is loud again")
         onTimeout()
     }
 
@@ -635,7 +644,7 @@ class FaceCheck(
             setPadding(dp(20), dp(28), dp(20), dp(20))
         }
         root.addView(TextView(act).apply {
-            text = "FACE CHECK  v13"
+            text = if (quick) "ARE YOU AWAKE?" else "FACE CHECK  v15"
             textSize = 26f
             setTextColor(brown)
             setTypeface(typeface, Typeface.BOLD)
@@ -703,7 +712,7 @@ class FaceCheck(
             setTextColor(softText)
             gravity = Gravity.CENTER
             setPadding(0, dp(2), 0, dp(4))
-            text = "0 / 60 s"
+            text = "0 / ${barMs / 1000L} s"
         }
         root.addView(timeView)
 
@@ -732,14 +741,14 @@ class FaceCheck(
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(4))
-            text = "Time left: 2:00"
+            text = "Time left: 2:30"
         }
         root.addView(limitView)
         infoView = TextView(act).apply {
             textSize = 13f
             setTextColor(softText)
             gravity = Gravity.CENTER
-            text = "Keep your face inside the oval. Finish in time, or the alarm gets loud again."
+            text = if (quick) "A short face check. If time runs out, the alarm rings again." else "Keep your face inside the oval. Finish in time, or the alarm gets loud again."
         }
         root.addView(infoView)
         escapeBtn = Button(act).apply {
@@ -760,7 +769,7 @@ class FaceCheck(
     }
 
     companion object {
-        const val LIMIT_MS = 120_000L         // 2 minutes to finish, then the alarm is loud again
+        const val LIMIT_MS = 150_000L         // 2 minutes 30 seconds to finish, then the alarm is loud again
         const val TOTAL_MS = 60_000L          // the face check lasts at least a minute
         private const val LOST_MS = 4_000L    // face out of view this long: start again
         private const val NO_FRAME_MS = 10_000L

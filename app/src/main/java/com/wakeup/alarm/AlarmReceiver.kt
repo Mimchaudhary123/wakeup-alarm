@@ -33,6 +33,7 @@ class AlarmReceiver : BroadcastReceiver() {
             when {
                 id > 0 -> if (AlarmScheduler.get(context, id)?.check == true) WakeCheck.MODE_REAL else 0
                 id == AlarmScheduler.TEST_CHECK_ID -> WakeCheck.MODE_FAST
+                id == AlarmScheduler.TEST_FACE_ID -> WakeCheck.MODE_FAST
                 else -> 0
             }
         )

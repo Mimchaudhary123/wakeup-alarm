@@ -38,6 +38,7 @@ class WakeCheckActivity : Activity() {
     private var d = 1f
     private var foreground = false
     private var createdAt = 0L
+    private var face: FaceCheck? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -95,13 +96,44 @@ class WakeCheckActivity : Activity() {
         createdAt = System.currentTimeMillis()
         d = resources.displayMetrics.density
         stage = WakeCheck.stage(this)
-        buildScreen()
+        if (AlarmService.ringTask(this) == AlarmScheduler.TASK_FACE && FaceCheck.available(this)) {
+            startFaceMode()
+        } else {
+            buildScreen()
+        }
         handler.post(ticker)
     }
 
     private fun dp(v: Int) = (v * d).toInt()
 
+    /** The short face check (about 20 seconds) instead of the number game. */
+    private fun startFaceMode() {
+        val limit = (deadlineAt - System.currentTimeMillis() - 2000L).coerceAtLeast(10_000L)
+        val fc = FaceCheck(
+            this,
+            onDone = {
+                face = null
+                WakeCheck.passed(this)
+                leaveLockTask()
+                val msg = if (stage < WakeCheck.CHECKS) "Good. Another check comes later." else "Good. You are awake."
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                finish()
+            },
+            onFallback = {
+                face = null
+                buildScreen()
+            },
+            onTimeout = { /* the countdown alarm rings the alarm again */ },
+            limitMs = limit,
+            quick = true
+        )
+        face = fc
+        setContentView(fc.view)
+        fc.start()
+    }
+
     private fun showInfo(leftMs: Long) {
+        if (!::infoView.isInitialized) return
         val secs = (leftMs / 1000).coerceAtLeast(0)
         infoView.text = String.format(
             "Check %d of %d  -  Round %d / %d  -  %d:%02d left",
@@ -220,11 +252,13 @@ class WakeCheckActivity : Activity() {
         super.onResume()
         foreground = true
         enterLockTask()
+        face?.start()
     }
 
     override fun onPause() {
         super.onPause()
         foreground = false
+        face?.stop()
     }
 
     /** Screen pinning, like the alarm screen: blocks Home, Recents and the notification shade. */
@@ -259,6 +293,7 @@ class WakeCheckActivity : Activity() {
     }
 
     override fun onDestroy() {
+        face?.stop()
         showing = false
         handler.removeCallbacks(ticker)
         leaveLockTask()

@@ -18,14 +18,14 @@ import android.os.Looper
  * after that task). The state lives in storage that also works before the first unlock.
  */
 object WakeCheck {
-    const val MODE_REAL = 1   // a real alarm: checks after 1 and 10 minutes, 2 minutes to finish each
-    const val MODE_FAST = 2   // the test button: checks after 15 and 45 seconds, 1 minute to finish each
-    const val CHECKS = 2
+    const val MODE_REAL = 1   // a real alarm: 4 checks, 3 / 8 / 14 / 22 minutes after the task, 2 minutes to finish each
+    const val MODE_FAST = 2   // the test button: checks after 15 / 30 / 45 / 60 seconds, 1 minute to finish each
+    const val CHECKS = 4
 
     private const val KEY_MODE = "wc_mode"
     private const val KEY_UPDATED_AT = "wc_updated_at"   // when the waiting state was last written
     private const val KEY_LOG = "wc_log"
-    private const val MAX_STATE_AGE_MS = 20 * 60 * 1000L
+    private const val MAX_STATE_AGE_MS = 40 * 60 * 1000L
     private const val KEY_STAGE = "wc_stage"           // 1 = first check, 2 = second check
     private const val KEY_FINISH_AT = "wc_finish_at"   // when the alarm task was finished
     private const val KEY_CHECK_AT = "wc_check_at"
@@ -64,13 +64,19 @@ object WakeCheck {
         try {
             store(c).edit().putLong(KEY_CHECK_AT, 0L).putLong(KEY_DEADLINE_AT, 0L)
                 .putInt(KEY_MODE, 0).putInt(KEY_STAGE, 1).apply()
+            CheckSound.stop()
             log(c, "checks cleared: $why")
         } catch (e: Exception) {
         }
     }
 
-    private fun firstDelay(mode: Int) = if (mode == MODE_FAST) 15_000L else 60_000L
-    private fun secondDelay(mode: Int) = if (mode == MODE_FAST) 45_000L else 10 * 60_000L
+    /** How long after the finished task check number [stage] (1..4) comes. */
+    private fun delayFor(mode: Int, stage: Int): Long {
+        val real = longArrayOf(3, 8, 14, 22)
+        val fast = longArrayOf(15, 30, 45, 60)
+        val i = (stage - 1).coerceIn(0, 3)
+        return if (mode == MODE_FAST) fast[i] * 1000L else real[i] * 60_000L
+    }
     private fun grace(mode: Int) = if (mode == MODE_FAST) 60_000L else 2 * 60_000L
 
     /** Called when the alarm task is finished: the first check is planned. */
@@ -80,7 +86,7 @@ object WakeCheck {
             val mode = s.getInt(KEY_MODE, 0)
             if (mode == 0) return
             val now = System.currentTimeMillis()
-            val at = now + firstDelay(mode)
+            val at = now + delayFor(mode, 1)
             s.edit().putInt(KEY_STAGE, 1).putLong(KEY_FINISH_AT, now)
                 .putLong(KEY_CHECK_AT, at).putLong(KEY_DEADLINE_AT, 0L)
                 .putLong(KEY_UPDATED_AT, now).apply()
@@ -118,6 +124,7 @@ object WakeCheck {
         s.edit().putLong(KEY_DEADLINE_AT, 0L).apply()
         cancelNotification(c)
         Haptics.stop(c)
+        CheckSound.stop()
         try {
             c.startForegroundService(Intent(c, AlarmService::class.java))
         } catch (e: Exception) {
@@ -134,15 +141,17 @@ object WakeCheck {
             am.cancel(pending(c, PHASE_DEADLINE))
             cancelNotification(c)
             Haptics.stop(c)
+            CheckSound.stop()
             if (!AlarmService.isRinging) DndGuard.end(c)
-            if (stage == 1 && mode != 0) {
+            if (stage < CHECKS && mode != 0) {
                 val now = System.currentTimeMillis()
                 val finishAt = s.getLong(KEY_FINISH_AT, now)
-                val at = maxOf(finishAt + secondDelay(mode), now + 20_000L)
-                s.edit().putInt(KEY_STAGE, 2).putLong(KEY_DEADLINE_AT, 0L)
+                val next = stage + 1
+                val at = maxOf(finishAt + delayFor(mode, next), now + 20_000L)
+                s.edit().putInt(KEY_STAGE, next).putLong(KEY_DEADLINE_AT, 0L)
                     .putLong(KEY_CHECK_AT, at).putLong(KEY_UPDATED_AT, now).apply()
                 schedule(c, PHASE_CHECK, at)
-                log(c, "check 1 passed: check 2 planned in " + (at - now) / 1000 + " s")
+                log(c, "check " + stage + " passed: check " + next + " planned in " + (at - now) / 1000 + " s")
             } else {
                 s.edit().putLong(KEY_CHECK_AT, 0L).putLong(KEY_DEADLINE_AT, 0L)
                     .putInt(KEY_MODE, 0).putInt(KEY_STAGE, 1).apply()
@@ -222,6 +231,7 @@ object WakeCheck {
         // Do Not Disturb off while the check is open, then the long vibration until it is finished.
         val switched = DndGuard.begin(c)
         Haptics.startZigzag(c)
+        CheckSound.start(c)   // the check is LOUD: the alarm sound plays until the check is finished
         if (switched) {
             // Vibrations started while Do Not Disturb was still on are dropped: start it once more.
             Handler(Looper.getMainLooper()).postDelayed({
@@ -260,5 +270,68 @@ object WakeCheck {
 class WakeCheckReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         WakeCheck.handle(context, WakeCheck.phaseOf(intent))
+    }
+}
+
+/**
+ * The loud sound of a wake-up check: the alarm sound (or your own file) at full volume, on the phone's
+ * own speaker, until the check is finished ([WakeCheck.passed]) or its time runs out (the real alarm
+ * takes over, [WakeCheck.onDeadline]).
+ */
+object CheckSound {
+    private var player: android.media.MediaPlayer? = null
+
+    fun start(c: Context) {
+        stop()
+        try {
+            val am = c.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            try {
+                am.setStreamVolume(
+                    android.media.AudioManager.STREAM_ALARM,
+                    am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM),
+                    0
+                )
+            } catch (e: Exception) {
+            }
+            val p = android.media.MediaPlayer()
+            p.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            val custom = AlarmService.customSoundFile(c)
+            if (custom.exists() && custom.length() > 0L) {
+                p.setDataSource(custom.absolutePath)
+            } else {
+                val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM)
+                    ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                p.setDataSource(c, uri)
+            }
+            val speaker = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (speaker != null) p.setPreferredDevice(speaker)
+            p.isLooping = true
+            p.setVolume(1.0f, 1.0f)
+            p.prepare()
+            p.start()
+            player = p
+            AppLog.add(c, "check sound playing (loud)")
+        } catch (e: Exception) {
+            player = null
+            AppLog.add(c, "check sound failed (" + e.javaClass.simpleName + ")")
+        }
+    }
+
+    fun stop() {
+        try {
+            player?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            player?.release()
+        } catch (e: Exception) {
+        }
+        player = null
     }
 }
