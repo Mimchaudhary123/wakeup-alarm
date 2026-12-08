@@ -11,8 +11,8 @@ android {
         applicationId = "com.wakeup.alarm"
         minSdk = 26
         targetSdk = 33
-        versionCode = 15
-        versionName = "15"
+        versionCode = 16
+        versionName = "16"
     }
 
     // Fixed signing key so every new build can be installed OVER the previous one.

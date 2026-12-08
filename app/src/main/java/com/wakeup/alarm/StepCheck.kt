@@ -26,11 +26,11 @@ import android.widget.TextView
 /**
  * "Walk 20 steps": comes after the face check, so you must get out of bed.
  *
- * The phone's step sensor counts the steps. While you keep walking the alarm stays quiet (8 seconds
- * after every step); if you stop, it gets loud again. Nobody can be trapped:
+ * The phone's step sensor counts the steps. There is NO alarm sound while you walk, so a slow
+ * step sensor can never annoy you. Nobody can be trapped:
  *  - no step sensor or no permission: this stage is skipped (see [available]),
  *  - after 90 seconds an escape button gives the number task instead,
- *  - after 3 minutes without 20 steps the alarm is loud again and the screen goes back to "Stop alarm".
+ *  - after 3 minutes without 20 steps the alarm sound comes back, loud and the screen goes back to "Stop alarm".
  */
 class StepCheck(
     private val act: Activity,
@@ -71,12 +71,13 @@ class StepCheck(
             fallback("no step sensor")
             return
         }
-        AlarmService.quietHold(HOLD_MS)
+        AlarmService.silence(true)   // no alarm sound while you walk
         main.removeCallbacks(ticker)
         main.post(ticker)
     }
 
     fun stop() {
+        if (running && !done) AlarmService.silence(false)
         running = false
         main.removeCallbacks(ticker)
         try {
@@ -89,11 +90,11 @@ class StepCheck(
         if (done || !running) return
         if (e.sensor.type != Sensor.TYPE_STEP_DETECTOR) return
         steps++
-        AlarmService.quietHold(HOLD_MS)
         update()
         if (steps >= NEED) {
             done = true
             stop()
+            AlarmService.silence(false)
             AlarmService.faceGone()
             AppLog.add(act, "step check passed ($NEED steps)")
             onDone()
@@ -115,6 +116,7 @@ class StepCheck(
             if (left <= 0L) {
                 done = true
                 stop()
+                AlarmService.silence(false)
                 AlarmService.faceGone()
                 AppLog.add(act, "step check: not finished in 3 minutes, the alarm is loud again")
                 onTimeout()
@@ -131,6 +133,7 @@ class StepCheck(
         if (done) return
         done = true
         stop()
+        AlarmService.silence(false)
         AlarmService.faceGone()
         AppLog.add(act, "step check not possible ($why): number task instead")
         onFallback(why)
@@ -179,7 +182,7 @@ class StepCheck(
         }
         root.addView(bar)
         root.addView(TextView(act).apply {
-            text = "Keep walking. If you stop, the alarm gets loud again."
+            text = "Keep walking until the number reaches $NEED."
             textSize = 14f
             setTextColor(Color.parseColor("#D9C497"))
             gravity = Gravity.CENTER

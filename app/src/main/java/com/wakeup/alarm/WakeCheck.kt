@@ -23,6 +23,7 @@ object WakeCheck {
     const val CHECKS = 4
 
     private const val KEY_MODE = "wc_mode"
+    private const val KEY_ALARM_ID = "wc_alarm_id"   // which alarm started these checks
     private const val KEY_UPDATED_AT = "wc_updated_at"   // when the waiting state was last written
     private const val KEY_LOG = "wc_log"
     private const val MAX_STATE_AGE_MS = 40 * 60 * 1000L
@@ -43,9 +44,9 @@ object WakeCheck {
         .getSharedPreferences(AlarmService.STATE_PREFS, Context.MODE_PRIVATE)
 
     /** Remembers what kind of ring this is. 0 = a plain test, no check afterwards. */
-    fun markRing(c: Context, mode: Int) {
+    fun markRing(c: Context, mode: Int, alarmId: Int = 0) {
         try {
-            store(c).edit().putInt(KEY_MODE, mode).apply()
+            store(c).edit().putInt(KEY_MODE, mode).putInt(KEY_ALARM_ID, alarmId).apply()
             log(c, "ring started, checks: " + (if (mode == 0) "off" else if (mode == MODE_FAST) "fast test" else "on"))
         } catch (e: Exception) {
         }
@@ -58,6 +59,33 @@ object WakeCheck {
     fun log(c: Context, msg: String) = AppLog.add(c, msg)
 
     fun logText(c: Context): String = AppLog.text(c)
+
+    /**
+     * False when the alarm's "Check" switch was turned OFF after the alarm started ringing:
+     * then no more checks come. (An alarm that cannot be found still counts as wanted.)
+     */
+    private fun stillWanted(c: Context): Boolean =
+        try {
+            val id = store(c).getInt(KEY_ALARM_ID, 0)
+            if (id <= 0) true else (AlarmScheduler.get(c, id)?.check ?: true)
+        } catch (e: Exception) {
+            true
+        }
+
+    /** The "Cancel the wake-up checks" button: forgets every waiting check and stops a check that is open. */
+    fun cancelAll(c: Context) {
+        try {
+            val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.cancel(pending(c, PHASE_CHECK))
+            am.cancel(pending(c, PHASE_DEADLINE))
+        } catch (e: Exception) {
+        }
+        cancelNotification(c)
+        Haptics.stop(c)
+        CheckSound.stop()
+        clearState(c, "you cancelled the checks")
+        if (!AlarmService.isRinging) DndGuard.end(c)
+    }
 
     /** Forgets any waiting check (for example after the app was updated, which cancels the alarms). */
     fun clearState(c: Context, why: String) {
@@ -85,6 +113,10 @@ object WakeCheck {
             val s = store(c)
             val mode = s.getInt(KEY_MODE, 0)
             if (mode == 0) return
+            if (!stillWanted(c)) {
+                clearState(c, "the alarm's Check switch is off")
+                return
+            }
             val now = System.currentTimeMillis()
             val at = now + delayFor(mode, 1)
             s.edit().putInt(KEY_STAGE, 1).putLong(KEY_FINISH_AT, now)
@@ -104,6 +136,10 @@ object WakeCheck {
             return
         }
         s.edit().putLong(KEY_CHECK_AT, 0L).apply()
+        if (!stillWanted(c)) {
+            clearState(c, "the alarm's Check switch is off")
+            return
+        }
         // An alarm is ringing right now, so the check is not needed.
         if (AlarmService.isRinging) {
             log(c, "check skipped: an alarm is ringing")
@@ -143,6 +179,10 @@ object WakeCheck {
             Haptics.stop(c)
             CheckSound.stop()
             if (!AlarmService.isRinging) DndGuard.end(c)
+            if (stage < CHECKS && mode != 0 && !stillWanted(c)) {
+                clearState(c, "the alarm's Check switch is off")
+                return
+            }
             if (stage < CHECKS && mode != 0) {
                 val now = System.currentTimeMillis()
                 val finishAt = s.getLong(KEY_FINISH_AT, now)
@@ -280,6 +320,24 @@ class WakeCheckReceiver : BroadcastReceiver() {
  */
 object CheckSound {
     private var player: android.media.MediaPlayer? = null
+    private val h = android.os.Handler(android.os.Looper.getMainLooper())
+    private val restore = Runnable {
+        try {
+            player?.setVolume(1.0f, 1.0f)
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Quieter (about 40%) for [ms] milliseconds: used while you do the check task. Then loud again. */
+    fun quietHold(ms: Long) {
+        val p = player ?: return
+        try {
+            p.setVolume(0.4f, 0.4f)
+        } catch (e: Exception) {
+        }
+        h.removeCallbacks(restore)
+        h.postDelayed(restore, ms)
+    }
 
     fun start(c: Context) {
         stop()
@@ -324,6 +382,7 @@ object CheckSound {
     }
 
     fun stop() {
+        h.removeCallbacks(restore)
         try {
             player?.stop()
         } catch (e: Exception) {

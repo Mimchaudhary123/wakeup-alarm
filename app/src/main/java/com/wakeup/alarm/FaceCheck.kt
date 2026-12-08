@@ -153,24 +153,20 @@ class FaceCheck(
     private fun blink(n: Int) = Step(K_BLINK, "Blink $n times", "Close your eyes, then open them", n)
     private fun yaw1() = Step(K_YAW1, "Turn your head to one side", "Left or right. You choose.")
     private fun yaw2() = Step(K_YAW2, "Now turn to the other side", "Turn it all the way")
-    private fun closeEyes() = Step(K_CLOSE, "Close your eyes", "Keep them closed for 2 seconds")
     private fun roll1() = Step(K_ROLL1, "Bend your head to one shoulder", "Your ear goes near your shoulder")
     private fun roll2() = Step(K_ROLL2, "Now the other shoulder", "Your ear goes near the other shoulder")
-    private fun smile() = Step(K_SMILE, "Smile big", "Show your teeth")
 
     private fun buildQueue(): ArrayList<Step> {
         val q = ArrayList<Step>()
         q.add(Step(K_LOOK, "Look at the camera", "Stay still for 2 seconds"))
         if (quick) {
             q.add(blink(2))
-            q.addAll(listOf(listOf(smile()), listOf(closeEyes()), listOf(yaw1(), yaw2())).random())
+            q.addAll(listOf(listOf(yaw1(), yaw2()), listOf(roll1(), roll2())).random())
             return q
         }
         val groups = ArrayList<List<Step>>()
         groups.add(listOf(blink(3)))
         groups.add(listOf(yaw1(), yaw2()))
-        groups.add(listOf(closeEyes()))
-        groups.add(listOf(smile()))
         groups.add(listOf(roll1(), roll2()))
         groups.shuffle()
         for (g in groups) q.addAll(g)
@@ -182,8 +178,7 @@ class FaceCheck(
         listOf(
             listOf(blink(2)),
             listOf(yaw1(), yaw2()),
-            listOf(closeEyes()),
-            listOf(smile())
+            listOf(roll1(), roll2())
         ).random()
 
     private fun newTry() {
@@ -217,6 +212,7 @@ class FaceCheck(
         val now = SystemClock.elapsedRealtime()
         lastFaceAt = now
         AlarmService.faceSeen()
+        CheckSound.quietHold(2500L)   // in a wake-up check: quieter while your face is in view
         if (taskStart == 0L) taskStart = now
         if (now < pauseUntil) return
         val s = current ?: return
@@ -644,7 +640,7 @@ class FaceCheck(
             setPadding(dp(20), dp(28), dp(20), dp(20))
         }
         root.addView(TextView(act).apply {
-            text = if (quick) "ARE YOU AWAKE?" else "FACE CHECK  v15"
+            text = if (quick) "ARE YOU AWAKE?" else "FACE CHECK  v16"
             textSize = 26f
             setTextColor(brown)
             setTypeface(typeface, Typeface.BOLD)

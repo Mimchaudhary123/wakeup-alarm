@@ -35,7 +35,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 id == AlarmScheduler.TEST_CHECK_ID -> WakeCheck.MODE_FAST
                 id == AlarmScheduler.TEST_FACE_ID -> WakeCheck.MODE_FAST
                 else -> 0
-            }
+            },
+            id
         )
         // Which task stops this ring? Saved where it can be read even before the first unlock.
         val task = when {

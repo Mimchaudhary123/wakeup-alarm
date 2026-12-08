@@ -252,6 +252,10 @@ class MainActivity : Activity() {
             AlarmScheduler.scheduleTest(this, 10_000)
             Toast.makeText(this, "The test alarm will ring in 10 seconds.", Toast.LENGTH_SHORT).show()
         })
+        body.addView(styledButton("Cancel the wake-up checks", Color.TRANSPARENT, paleGold, paleGold) {
+            WakeCheck.cancelAll(this)
+            Toast.makeText(this, "All waiting wake-up checks are cancelled.", Toast.LENGTH_LONG).show()
+        })
         body.addView(styledButton("Choose alarm sound", Color.TRANSPARENT, paleGold, paleGold) {
             val has = AlarmService.customSoundFile(this).let { it.exists() && it.length() > 0L }
             android.app.AlertDialog.Builder(this)

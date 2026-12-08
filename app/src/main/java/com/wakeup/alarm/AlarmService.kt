@@ -35,6 +35,7 @@ class AlarmService : Service() {
     private var enhancer: LoudnessEnhancer? = null
     private var enhancerOn = false
     private var vibrator: Vibrator? = null
+    @Volatile private var silent = false   // true while you walk: no sound, no vibration
 
     // Backup watchdog: re-checks the alarm volume 5 times per second.
     // If the ALARM volume is muted or zero and cannot be raised, the alarm plays on the MEDIA volume.
@@ -116,7 +117,7 @@ class AlarmService : Service() {
 
     // Do Not Disturb needs a moment to switch off; vibrations started before that are dropped,
     // so the vibration is started once more shortly after, and the state is written to the log.
-    private val vibrationRestart = Runnable { if (isRinging) Haptics.startZigzag(this) }
+    private val vibrationRestart = Runnable { if (isRinging && !silent) Haptics.startZigzag(this) }
     private val dndStateLog = Runnable {
         AppLog.add(this, "after switching Do Not Disturb: " + DndGuard.describe(this).replace("\n", " | "))
     }
@@ -136,6 +137,7 @@ class AlarmService : Service() {
         createDeviceProtectedStorageContext().getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        instance = this
         isRinging = true
         useMedia = false
         soundRetryLogged = false
@@ -273,8 +275,25 @@ class AlarmService : Service() {
             "unknown"
         }
 
+    private fun setSilent(on: Boolean) {
+        silent = on
+        handler.post {
+            try {
+                if (on) {
+                    player?.pause()
+                    Haptics.stop(this)
+                } else if (isRinging) {
+                    player?.start()
+                    Haptics.startZigzag(this)
+                }
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     /** Every 2 seconds: if the sound stopped for any reason, start it again. */
     private fun ensureSound() {
+        if (silent) return
         try {
             if (!useMedia && !alarmStreamAudible()) {
                 useMedia = true
@@ -419,6 +438,8 @@ class AlarmService : Service() {
 
     override fun onDestroy() {
         isRinging = false
+        silent = false
+        if (instance === this) instance = null
         // The alarm was stopped on purpose (task done): forget it.
         handler.removeCallbacks(heartbeat)
         handler.removeCallbacks(vibrationRestart)
@@ -487,6 +508,14 @@ class AlarmService : Service() {
         private var faceQuietUntil = 0L
 
         private const val KEY_RING_TASK = "ring_task"
+
+        @Volatile
+        private var instance: AlarmService? = null
+
+        /** true = the alarm makes no sound and no vibration (while you walk); false = it goes on. */
+        fun silence(on: Boolean) {
+            instance?.setSilent(on)
+        }
 
         /** The alarm sound the user picked from the phone (a copy kept inside the app, so it always plays). */
         fun customSoundFile(c: Context): File =

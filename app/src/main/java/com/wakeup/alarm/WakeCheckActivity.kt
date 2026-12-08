@@ -39,6 +39,7 @@ class WakeCheckActivity : Activity() {
     private var foreground = false
     private var createdAt = 0L
     private var face: FaceCheck? = null
+    private var quietStarted = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -46,7 +47,10 @@ class WakeCheckActivity : Activity() {
             // Let go of the screen pin just before time runs out, so the alarm screen can come up.
             if (left <= 1000) leaveLockTask()
             // The alarm is ringing again (time ran out): this screen is no longer needed.
-            if (AlarmService.isRinging || left <= 0) {
+            // The checks were cancelled (button on the main screen or the alarm's Check switch).
+            val cancelled = WakeCheck.deadlineAt(this@WakeCheckActivity) == 0L &&
+                System.currentTimeMillis() - createdAt > 3000
+            if (AlarmService.isRinging || left <= 0 || cancelled) {
                 leaveLockTask()
                 finish()
                 return
@@ -207,6 +211,10 @@ class WakeCheckActivity : Activity() {
     }
 
     private fun newQuestion() {
+        if (!quietStarted) {
+            quietStarted = true
+            CheckSound.quietHold(45_000L)   // quieter while you play the number game, like the alarm
+        }
         // A 5-digit number with different digits, no leading 0; wrong answers are the same digits mixed up.
         var digits: List<Char>
         do {
